@@ -1,0 +1,14 @@
+.git
+.gitignore
+.env
+.venv
+.local
+.pytest_cache
+__pycache__
+*.py[cod]
+tests
+data
+consumer_heartbeat
+*.log
+README.md
+DESIGN.md
