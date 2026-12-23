@@ -1,0 +1,147 @@
+name: p2-data-engineering
+
+x-app-build: &app-build
+  build:
+    context: .
+    dockerfile: Dockerfile
+
+x-db-env: &db-env
+  DATABASE_URL: postgresql://${POSTGRES_USER:-pipeline}@postgres:5432/${POSTGRES_DB:-pipeline}
+
+services:
+  kafka:
+    image: apache/kafka:4.2.2
+    hostname: kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1",
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 15s
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pipeline}
+      POSTGRES_USER: ${POSTGRES_USER:-pipeline}
+      # The database is only reachable on the private compose network.  Local
+      # trust auth means no password or other credential is stored in the repo.
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-pipeline} -d ${POSTGRES_DB:-pipeline}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  migrate:
+    <<: *app-build
+    command: ["python", "-m", "app.migrate"]
+    environment:
+      <<: *db-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  producer:
+    <<: *app-build
+    command: ["python", "-m", "app.producer.main"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-events}
+      KAFKA_PARTITIONS: ${KAFKA_PARTITIONS:-3}
+      KAFKA_REPLICATION_FACTOR: ${KAFKA_REPLICATION_FACTOR:-1}
+      STUDENT_ID: ${STUDENT_ID:-M2026200728}
+      SEED: ${SEED:-42}
+      GEN_START: ${GEN_START:-2026-01-01T00:00:00Z}
+      GENERATE_SECONDS: ${GENERATE_SECONDS:-3600}
+      EVENTS_PER_ENTITY_PER_SECOND: ${EVENTS_PER_ENTITY_PER_SECOND:-1}
+      ENTITIES: ${ENTITIES:-sensor-001,sensor-002,sensor-003,sensor-004}
+      REPLAY_SPEED: ${REPLAY_SPEED:-60}
+      MALFORMED_FRACTION: ${MALFORMED_FRACTION:-0.01}
+      LATE_FRACTION: ${LATE_FRACTION:-0.05}
+      LATE_BEYOND_SHARE: ${LATE_BEYOND_SHARE:-0.5}
+      REPLAY_DIR: /data/replay
+    volumes:
+      - replay_data:/data/replay
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: "no"
+
+  consumer:
+    <<: *app-build
+    command: ["python", "-m", "app.consumer.main"]
+    environment:
+      <<: *db-env
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-events}
+      KAFKA_PARTITIONS: ${KAFKA_PARTITIONS:-3}
+      KAFKA_REPLICATION_FACTOR: ${KAFKA_REPLICATION_FACTOR:-1}
+      CONSUMER_GROUP: ${CONSUMER_GROUP:-window-aggregator}
+      STUDENT_ID: ${STUDENT_ID:-M2026200728}
+      BATCH_SIZE: ${BATCH_SIZE:-500}
+      POLL_TIMEOUT_SECONDS: ${POLL_TIMEOUT_SECONDS:-1.0}
+      HEALTHCHECK_FILE: /tmp/consumer_heartbeat
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+  verify:
+    <<: *app-build
+    profiles: ["verify"]
+    command: ["python", "-m", "app.verify"]
+    environment:
+      <<: *db-env
+      STUDENT_ID: ${STUDENT_ID:-M2026200728}
+      REPLAY_DIR: /data/replay
+      VERIFY_WAIT_SECONDS: ${VERIFY_WAIT_SECONDS:-300}
+      VERIFY_POLL_INTERVAL_SECONDS: ${VERIFY_POLL_INTERVAL_SECONDS:-2.0}
+    volumes:
+      - replay_data:/data/replay:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+volumes:
+  postgres_data:
+  replay_data:
