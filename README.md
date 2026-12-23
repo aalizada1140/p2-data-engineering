@@ -1,5 +1,8 @@
 # Streaming Data Engineering Pipeline
 
+[![CI](https://github.com/aalizada1140/p2-data-engineering/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aalizada1140/p2-data-engineering/actions/workflows/ci.yml)
+[![Docker integration](https://github.com/aalizada1140/p2-data-engineering/actions/workflows/integration.yml/badge.svg?branch=main)](https://github.com/aalizada1140/p2-data-engineering/actions/workflows/integration.yml)
+
 **Student:** Atlaz Alizada  
 **Student ID:** M2026200728  
 **Student-specific parameters:** `2026200728 mod 3 = 2` → **tumbling window 120 seconds**, **allowed lateness 60 seconds**.
@@ -338,12 +341,13 @@ Throughput: overall=4426.7 ev/s, median batch=4717.6 ev/s, max batch=5504.6 ev/s
 ```
 
 Environment: Windows 10 Pro, Python 3.12.14, Apache Kafka 4.2.2 (single-node KRaft) and
-PostgreSQL 16.16 on the same host, native processes. Docker was not available in the
-environment used to prepare this submission, so the compose file was validated for syntax
-and the pipeline was exercised end-to-end with the same application code, Kafka major
-version and PostgreSQL version on the host. The measured 4.4k events/s is above the default
-replay rate (4 entities × 1 event/s × 60× compression = 240 events/s), so the consumer is
-not the bottleneck at the default speed.
+PostgreSQL 16.16 on the same host, native processes. Docker was not available on the host
+used for the throughput measurement, so that number excludes container overhead. The
+containerized path itself is exercised by the Docker integration workflow in GitHub
+Actions, which builds and runs the full Compose stack and then executes the Pandas
+verification. The measured 4.4k events/s is above the default replay rate
+(4 entities × 1 event/s × 60× compression = 240 events/s), so the consumer is not the
+bottleneck at the default speed.
 
 The limit is the single consumer instance and its per-batch synchronous work: one
 PostgreSQL transaction that re-reads and recomputes the affected windows, followed by one
@@ -384,6 +388,14 @@ and is therefore unit-testable without a broker or database.
 The workflow installs Python 3.12 and the development requirements, including the runtime
 dependencies used by `app/verify.py`, but starts no broker or database.
 
+`.github/workflows/integration.yml` is the end-to-end container check. On every pull
+request and push to `main`, GitHub's Ubuntu runner builds the Docker image, starts the full
+Compose stack (Kafka, PostgreSQL, migrations, producer, consumer), waits for the producer
+to exit successfully, runs `docker compose --profile verify run --rm verify`, and tears the
+stack down. It uses `REPLAY_SPEED=0` so the 14,400-message replay is not artificially
+slowed in CI; the event-time results are unchanged. This workflow is what proves the
+single-`docker compose up` deployment path.
+
 History was developed on feature branches and merged into `main` with merge commits
 (`--no-ff`); `main` was never rewritten. Commit messages follow the conventional-commit
 style (`feat:`, `test:`, `docs:`, `ci:`, `chore:`).
@@ -392,6 +404,7 @@ style (`feat:`, `test:`, `docs:`, `ci:`, `chore:`).
 
 ```text
 .github/workflows/ci.yml      GitHub Actions unit-test workflow
+.github/workflows/integration.yml  Full Docker Compose stack + Pandas verification
 app/
   config.py                   Environment-driven settings
   events.py                   Validated event dataclass
